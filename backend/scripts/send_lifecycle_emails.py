@@ -17,7 +17,7 @@ Usage:
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app import lifecycle_emails
 from app.db import SessionLocal, init_db
@@ -38,15 +38,35 @@ _PAID_STEPS = (
 )
 
 
+def _age_days(now: datetime, moment: datetime) -> int:
+    """now - moment, tolerating either side being naive or aware.
+
+    Postgres always returns an aware datetime for a DateTime(timezone=True)
+    column (created_at/subscribed_at both are) no matter how it was
+    written, so a naive `now` crashed this subtraction on every real run
+    since this script was written ("can't subtract offset-naive and
+    offset-aware datetimes") — silently, since the GitHub Actions cron's
+    failure emails apparently went unnoticed for months. SQLite (what the
+    test suite runs against) hands back naive datetimes regardless of the
+    column type, which is why this never showed up locally. Normalizing
+    both sides here means it's correct against either backend, not just
+    whichever one happens to match `now`'s own awareness."""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return (now - moment).days
+
+
 def run() -> None:
     init_db()
     db = SessionLocal()
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     sent = 0
     try:
         no_plan_users = db.query(User).filter(User.subscription_status == SubscriptionStatus.none).all()
         for user in no_plan_users:
-            age_days = (now - user.created_at).days
+            age_days = _age_days(now, user.created_at)
             for threshold, sender in _NO_PLAN_STEPS:
                 if age_days >= threshold and sender(db, user):
                     sent += 1
@@ -58,7 +78,7 @@ def run() -> None:
             .all()
         )
         for user in paying_users:
-            age_days = (now - user.subscribed_at).days
+            age_days = _age_days(now, user.subscribed_at)
             for threshold, sender in _PAID_STEPS:
                 if age_days >= threshold and sender(db, user):
                     sent += 1

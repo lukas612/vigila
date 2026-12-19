@@ -6,7 +6,7 @@ scripts/send_lifecycle_emails.py."""
 from __future__ import annotations
 
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from cryptography.fernet import Fernet
@@ -213,3 +213,18 @@ def test_cron_is_idempotent_across_runs(db_session, sent):
 
     send_lifecycle_emails.run()
     assert len(sent) == first_run_count, "a second run on the same day must not resend anything"
+
+
+def test_cron_handles_an_aware_created_at_like_real_postgres_does(db_session, sent):
+    # The regression that silently broke this cron on every single run in
+    # production for months: Postgres returns a timezone-aware datetime for
+    # created_at/subscribed_at (DateTime(timezone=True)) no matter how it
+    # was written, while datetime.utcnow() is naive — subtracting one from
+    # the other raised "can't subtract offset-naive and offset-aware
+    # datetimes" every time. SQLite (this test's own DB) hands back naive
+    # datetimes regardless of column type, so a plain created_at=... value
+    # here would never have caught this — the aware value below forces the
+    # same code path a real Postgres row takes.
+    _make_user(db_session, created_at=datetime.now(timezone.utc) - timedelta(days=12))
+    send_lifecycle_emails.run()  # must not raise
+    assert len(sent) > 0
